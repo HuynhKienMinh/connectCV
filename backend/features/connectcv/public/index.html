@@ -16,6 +16,7 @@
 <!-- Supabase Auth JS SDK v2 -->
 
 <style>
+    body:has(#tab-interview-module:not(.hidden)) #chatbot-corner-container { bottom: 100px; }
     #cv-template-header { display: grid; grid-template-columns: minmax(0, 1fr); }
     #cv-template-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     #cv-template-actions > div { flex-shrink: 0; }
@@ -1586,9 +1587,9 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
 <div>
 <h3 class="font-bold text-base tracking-wide flex items-center">
               Báo Cáo Đánh Giá Tổng Kết Phỏng Vấn Live AI
-              <span class="ml-2 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-400/20 text-amber-300 border border-amber-400/30">Mô hình STAR</span>
+              <span class="ml-2 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-400/20 text-amber-300 border border-amber-400/30">Theo loại câu hỏi</span>
 </h3>
-<p class="text-xs text-slate-300">Chấm điểm toàn diện, phân tích ưu/nhược điểm &amp; gợi ý câu trả lời xuất sắc</p>
+<p class="text-xs text-slate-300">Đối chiếu từng câu trả lời; STAR chỉ dành cho câu hỏi hành vi</p>
 </div>
 </div>
 <button class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition" onclick="closeLiveSummaryModal()" type="button">
@@ -1605,7 +1606,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
 </div>
 <div class="space-y-1">
 <h4 class="font-bold text-slate-800 text-sm">Hội đồng Giám khảo AI đang chấm điểm buổi phỏng vấn...</h4>
-<p class="text-xs text-slate-500">Đang phân tích từng lượt hỏi đáp, đối chiếu chuẩn STAR và may đo câu trả lời mẫu tối ưu.</p>
+<p class="text-xs text-slate-500">Đang đối chiếu từng lượt hỏi đáp theo loại câu hỏi; lượt bỏ qua không được chấm.</p>
 </div>
 </div>
 <!-- Result Content Container -->
@@ -4867,7 +4868,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
           acceptLiveBankTurn(data.data);
           const reply = data.data.interviewerReply || data.data.reply;
           appendTranscriptMessage('interviewer', reply);
-          liveInterviewHistory.push({ role: 'interviewer', message: reply });
+          liveInterviewHistory.push({ role: 'interviewer', message: reply, questionId: liveBankQuestion?.id });
 
           if (data.data.quickFeedback) {
             showLiveFeedback(data.data.quickFeedback);
@@ -4931,7 +4932,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
         if (data.success && data.data) {
           acceptLiveBankTurn(data.data);
           const reply = data.data.interviewerReply || data.data.reply;
-          liveInterviewHistory = [{ role: 'interviewer', message: reply }];
+          liveInterviewHistory = [{ role: 'interviewer', message: reply, questionId: liveBankQuestion?.id }];
           
           document.getElementById('transcript-drawer-messages').innerHTML = '';
           appendTranscriptMessage('interviewer', reply);
@@ -5125,7 +5126,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="bg-emerald-50/60 border border-emerald-200/80 p-4 rounded-2xl space-y-2">
             <h5 class="font-bold text-xs uppercase tracking-wider text-emerald-900 flex items-center">
-              <i class="fa-solid fa-circle-check text-emerald-600 mr-2"></i> Điểm Mạnh Nổi Bật
+              <i class="fa-solid fa-circle-check text-emerald-600 mr-2"></i> Dữ Kiện Được Ghi Nhận
             </h5>
             <ul class="space-y-1.5 text-xs text-emerald-950">
               ${(data.strengths || []).map(s => `<li class="flex items-start"><i class="fa-solid fa-check text-emerald-600 mt-0.5 mr-2 flex-shrink-0"></i><span>${escapeHTML(s)}</span></li>`).join('')}
@@ -5145,7 +5146,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
         <div class="space-y-4 pt-2">
           <h4 class="font-bold text-sm text-slate-800 flex items-center border-b border-slate-200 pb-2">
             <i class="fa-solid fa-clipboard-check text-purple-600 mr-2"></i>
-            Chi Tiết Từng Câu Hỏi & Khung STAR Từ Câu Trả Lời Gốc
+            Chi Tiết Từng Câu Hỏi & Hướng Dẫn Luyện Lại
           </h4>
 
           <div class="space-y-4">
@@ -5178,6 +5179,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
                   </div>
                 </div>
 
+                ${qa.referenceAnswer ? `<div class="bg-blue-50 p-3 rounded-xl text-xs space-y-2"><strong>Đối chiếu trực tiếp — không dùng STAR</strong><p>${escapeHTML(qa.referenceNotice)}</p><div>Ý cần có: ${(qa.keyPoints || []).map(escapeHTML).join('; ')}</div><div>Điểm cần tránh: ${(qa.redFlags || []).map(escapeHTML).join('; ')}</div><p>Đáp án tham khảo: ${escapeHTML(qa.referenceAnswer)}</p></div>` : ''}
                 <!-- Gợi ý câu trả lời mẫu STAR -->
                 ${qa.suggestedStarAnswer ? `
                   <div class="bg-gradient-to-r from-purple-50/60 to-indigo-50/60 border border-purple-200/80 p-3.5 rounded-xl space-y-2 text-xs">

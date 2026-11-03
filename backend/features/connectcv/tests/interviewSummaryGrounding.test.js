@@ -20,3 +20,18 @@ test('AI feedback cannot report new numerical claims outside the supplied answer
  assert.equal(result.strengths.length,0);
  for(const text of [...result.improvements,result.finalAdvice,result.qaBreakdown[0].critique])assert.doesNotMatch(text,/30|70|5ms/);
 });
+
+
+test('bank knowledge and scenarios never receive STAR, skipped turns have no score or strengths',()=>{
+ const records=require('../assets/interview-bank/seed.json').records,q=records.find(x=>x.id==='swe-fresher-001'),scenario=records.find(x=>x.id==='swe-fresher-002');
+ const pairs=answeredPairs([{role:'interviewer',message:'Luyện tập. '+q.question},{role:'candidate',message:'Em không biết câu này.'},{role:'interviewer',questionId:scenario.id,message:scenario.question},{role:'candidate',message:'Tôi dùng transaction.'},{role:'interviewer',message:q.question},{role:'candidate',message:'Câu khác đi ạ.'}]);
+ const out=groundSummary({qaBreakdown:[]},pairs);assert.equal(out.overallScore,null);assert.deepEqual(out.strengths,[]);assert.equal(pairs[0].answerType,'knowledge');assert.equal(pairs[1].answerType,'scenario');
+ for(const row of out.qaBreakdown){assert.equal(row.score,null);assert.equal(row.suggestedStarAnswer,null);assert.deepEqual(row.followUpQuestions,[]);}
+ assert.equal(out.qaBreakdown[0].status,'skipped');assert.equal(out.qaBreakdown[2].status,'skipped');assert.ok(out.qaBreakdown[1].referenceAnswer);assert.match(out.summary,/2 lượt bỏ qua/);
+});
+test('bank question ID cannot assign an unrelated rubric and behavioral answers keep grounded STAR',()=>{
+ const {needsModel}=require('../src/services/interviewSummaryGrounding');const records=require('../assets/interview-bank/seed.json').records,q=records.find(x=>x.answerType==='behavioral');
+ const forged=answeredPairs([{role:'interviewer',questionId:'swe-fresher-001',message:'Describe a real conflict.'},{role:'candidate',message:'I listened.'}]);assert.equal(forged[0].answerType,undefined);
+ const pairs=answeredPairs([{role:'interviewer',questionId:q.id,message:q.question},{role:'candidate',message:'Tôi đã trao đổi với nhóm.'}]);assert.equal(needsModel(pairs[0]),true);assert.equal(needsModel({...pairs[0],skipped:true}),false);
+ const out=groundSummary({qaBreakdown:[{answerId:'answer-1',score:4,suggestedStarAnswer:{action:'Tôi đã trao đổi với nhóm.'}}]},pairs);assert.ok(out.qaBreakdown[0].suggestedStarAnswer);
+});

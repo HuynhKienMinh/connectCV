@@ -107,3 +107,13 @@ test('acceptance: natural Vietnamese next-question request bypasses provider',as
  assert.equal(r.status,200);assert.equal(f.stats.prompts.length,0,'Explicit natural skip should not consume model/budget');
  assert.ok(r.body.data.skippedTopics.includes(q.topic));
 });
+
+
+test('summary bank knowledge and skip are reference-only without provider or AI budget',async t=>{
+ const f=await fixture(t,{provider:async()=>{throw Error('No model for bank reference-only summary');}});const q=require('../features/connectcv/assets/interview-bank/seed.json').records.find(x=>x.id==='swe-fresher-001');
+ for(const answer of ['Em không biết câu này.','GET dùng để đọc tài nguyên.']){
+  const out=await f.request({path:'/live-summary',body:{reportVersion:2,history:[{role:'interviewer',questionId:q.id,message:q.question},{role:'candidate',message:answer}]}});assert.equal(out.status,200);assert.equal(out.body.data.qaBreakdown[0].suggestedStarAnswer,null);assert.equal(out.body.data.qaBreakdown[0].score,null);assert.equal(out.cache,'no-store');
+ }
+ assert.equal(f.stats.prompts.length,0);assert.equal(f.stats.budget.length,0);
+ const bad=await f.request({path:'/live-summary',body:{reportVersion:2,history:[null]}});assert.equal(bad.status,400);
+});
