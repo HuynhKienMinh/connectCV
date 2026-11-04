@@ -1,8 +1,9 @@
 'use strict';
+const {browserPath}=require('../src/services/browserConfig');
 // Actual Studio DOM/controller; synthetic microphone and transport, no device permissions.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),express=require('express');
 const {execFileSync}=require('node:child_process'),{chromium}=require('playwright-core');
-const root=path.resolve(__dirname,'../public'),out=process.env.INTERVIEW_MIC_QA_OUTPUT;
+const root=process.env.INTERVIEW_MIC_RUNTIME_ROOT||path.resolve(__dirname,'../public'),out=process.env.INTERVIEW_MIC_QA_OUTPUT;
 assert.ok(out);fs.mkdirSync(out,{recursive:true});
 const source=process.env.INTERVIEW_MIC_SOURCE_REF?execFileSync('git',['show',`${process.env.INTERVIEW_MIC_SOURCE_REF}:backend/features/connectcv/public/index.html`],{encoding:'utf8',maxBuffer:2*1024*1024}):fs.readFileSync(path.join(root,'index.html'),'utf8');
 const app=express(),rows=[];
@@ -12,7 +13,7 @@ app.use('/api',(q,s)=>s.status(401).json({success:false,message:'Synthetic unaut
 (async()=>{let server,browser;try{
  server=app.listen(0,'127.0.0.1');await new Promise((r,j)=>{server.once('listening',r);server.once('error',j);});
  const base='http://127.0.0.1:'+server.address().port;
- browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:chromium.executablePath()});const context=await browser.newContext({viewport:{width:1366,height:900}}),page=await context.newPage();
+ browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:browserPath(process.env,chromium)});const context=await browser.newContext({viewport:{width:1366,height:900}}),page=await context.newPage();
  page.setDefaultTimeout(5000);
  await context.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  await page.addInitScript(()=>{
@@ -27,9 +28,18 @@ app.use('/api',(q,s)=>s.status(401).json({success:false,message:'Synthetic unaut
   const nativeFetch=fetch.bind(window);window.fetch=(url,opts)=>{if(String(url).includes('/api/interview/')){qa.calls.push({url:String(url),body:JSON.parse(opts.body)});return Promise.resolve(new Response(JSON.stringify({success:false,message:'Synthetic service unavailable'}),{headers:{'Content-Type':'application/json'}}));}return nativeFetch(url,opts);};
  });
  async function reset(){await page.goto(base+'/ai/?module=interview');await page.evaluate(()=>{switchIntSubMode('practice');switchIntMode('live');liveInterviewHistory=[{role:'interviewer',message:'Câu hỏi giả định về một dự án.'}];isAISpeakingOrThinking=false;document.getElementById('live-quick-input').value='Bản nháp cần giữ';});}
- async function test(name,fn){try{await reset();await fn();rows.push({phase:name,pass:true});}catch(e){rows.push({phase:name,pass:false,error:e.message.slice(0,900)});}}
+ async function test(name,fn){if(process.env.INTERVIEW_MIC_CASE&&!name.includes(process.env.INTERVIEW_MIC_CASE))return;try{await reset();await fn();rows.push({phase:name,pass:true});}catch(e){rows.push({phase:name,pass:false,error:e.message.slice(0,900)});}}
  const state=()=>page.evaluate(()=>({listening:isListeningActive,recording:isMediaRecording,draft:document.getElementById('live-quick-input').value,focus:document.activeElement?.id,requests:__micQA.requests,live:__micQA.tracks.filter(t=>t.readyState==='live').length,calls:__micQA.calls.length,status:document.getElementById('live-status-text').innerText}));
  await test('speech-permission-denied-does-not-reprompt',async()=>{await page.evaluate(async()=>{await startLiveListening();const r=__micQA.recognizers[0];r.onerror({error:'not-allowed'});r.onend?.();});const s=await state();assert.equal(s.requests,0);assert.equal(s.listening,false);assert.equal(s.focus,'live-quick-input');assert.equal(s.draft,'Bản nháp cần giữ');});
+ await test('speech-network-failure-keeps-partial-draft-without-auto-send-or-restart',async()=>{
+  await page.evaluate(async()=>{document.getElementById('handsfree-toggle').checked=true;await startLiveListening();const r=__micQA.recognizers[0],lateEnd=r.onend;r.onresult({results:[[{transcript:'Em sẽ kiểm tra log trước khi kết luận.'}]]});r.onerror({error:'network'});lateEnd();});
+  await page.waitForTimeout(1700);const s=await state();assert.equal(s.calls,0,'Network failure must not submit an incomplete recognition result');assert.equal(s.listening,false);assert.equal(s.focus,'live-quick-input');assert.equal(s.draft,'Em sẽ kiểm tra log trước khi kết luận.');assert.equal(await page.evaluate(()=>__micQA.recognizers[0].starts),1);assert.equal(s.requests,0);
+ });
+ await test('speech-network-recovery-explicit-send-preserves-partial-source-once',async()=>{
+  await page.evaluate(async()=>{document.getElementById('handsfree-toggle').checked=true;await startLiveListening();const r=__micQA.recognizers[0];r.onresult({results:[[{transcript:'Em sẽ kiểm tra log trước khi kết luận.'}]]});r.onerror({error:'network'});});
+  assert.equal((await state()).calls,0);await page.locator('#live-quick-input').press('Enter');await page.waitForFunction(()=>__micQA.calls.length===1);
+  assert.equal(await page.evaluate(()=>__micQA.calls[0].body.message),'Em sẽ kiểm tra log trước khi kết luận.');assert.equal(await page.evaluate(()=>__micQA.calls[0].url),'/api/interview/live-chat');assert.equal((await state()).requests,0);assert.equal((await state()).listening,false);
+ });
  await test('no-device-allows-text-send',async()=>{await page.evaluate(async()=>{__micQA.mode='NotFoundError';await startMediaRecorderListening();});assert.doesNotMatch((await state()).status,/PRIVATE_DEVICE/);await page.locator('#live-quick-input').press('Enter');await page.waitForFunction(()=>__micQA.calls.length===1);assert.equal(await page.evaluate(()=>__micQA.calls[0].body.message),'Bản nháp cần giữ');});
  await test('media-permission-denied-preserves-draft',async()=>{await page.evaluate(async()=>{__micQA.mode='NotAllowedError';await startMediaRecorderListening();});const s=await state();assert.equal(s.live,0);assert.equal(s.recording,false);assert.equal(s.focus,'live-quick-input');assert.equal(s.draft,'Bản nháp cần giữ');assert.doesNotMatch(s.status,/PRIVATE_DEVICE/);});
  await test('explicit-stop-releases-track-and-graph',async()=>{await page.evaluate(async()=>{await startMediaRecorderListening();stopLiveListening();});const s=await state();assert.equal(s.live,0);assert.equal(s.listening,false);assert.equal(s.calls,0);assert.equal(await page.evaluate(()=>__micQA.nodes.every(n=>n.disconnected)),true);});
@@ -42,6 +52,15 @@ app.use('/api',(q,s)=>s.status(401).json({success:false,message:'Synthetic unaut
  await test('typed-send-discards-recorded-audio',async()=>{await page.evaluate(async()=>{await startMediaRecorderListening();pcmChunks=[new Float32Array(22050)];});await page.locator('#live-quick-input').press('Enter');await page.waitForFunction(()=>__micQA.calls.length===1);assert.equal(await page.evaluate(()=>__micQA.calls[0].url),'/api/interview/live-chat');assert.equal((await state()).live,0);});
  await test('explicit-recording-completion-transcribes-once-and-closes-device',async()=>{await page.evaluate(async()=>{await startMediaRecorderListening();pcmChunks=[new Float32Array(22050)];stopMediaRecorderListening();});await page.waitForFunction(()=>__micQA.calls.length===1);assert.equal(await page.evaluate(()=>__micQA.calls[0].url),'/api/interview/transcribe');assert.equal(await page.evaluate(()=>__micQA.calls[0].body.mimeType),'audio/wav');assert.equal(await page.evaluate(()=>atob(__micQA.calls[0].body.audioBase64).slice(0,4)),'RIFF');assert.equal((await state()).live,0);assert.equal((await state()).recording,false);});
  await test('stopped-recognizer-cannot-overwrite-text-draft',async()=>{await page.evaluate(async()=>{await startLiveListening();const late=__micQA.recognizers[0].onresult;stopLiveListening();late({results:[[{transcript:'STALE_AUDIO'}]]});});assert.equal((await state()).draft,'Bản nháp cần giữ');assert.equal((await state()).calls,0);});
+ for(const surface of ['script','eval','pagehide'])await test('surface-exit-releases-active-recording-'+surface,async()=>{
+  await page.evaluate(async surface=>{await startMediaRecorderListening();pcmChunks=[new Float32Array(22050)];if(surface==='script')switchIntMode('script');else if(surface==='eval')switchIntSubMode('eval');else window.dispatchEvent(new Event(surface==='pagehide'?'pagehide':'connectcv:logout'));},surface);
+  const s=await state();assert.equal(s.live,0);assert.equal(s.recording,false);assert.equal(s.listening,false);assert.equal(s.calls,0);assert.equal(s.draft,'Bản nháp cần giữ');assert.equal(await page.evaluate(()=>__micQA.nodes.every(n=>n.disconnected)),true);
+ });
+ await test('logout-reload-records-mic-cleanup-before-context-is-destroyed',async()=>{
+  await page.evaluate(async()=>{await startMediaRecorderListening();pcmChunks=[new Float32Array(22050)];window.addEventListener('connectcv:logout',()=>sessionStorage.setItem('qa-mic-logout-receipt',JSON.stringify({live:__micQA.tracks.filter(t=>t.readyState==='live').length,disconnected:__micQA.nodes.every(n=>n.disconnected),recording:isMediaRecording,listening:isListeningActive,calls:__micQA.calls.length,draft:document.getElementById('live-quick-input').value})),{once:true});});
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.evaluate(()=>{setTimeout(()=>window.dispatchEvent(new Event('connectcv:logout')),0);})]);
+  const receipt=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('qa-mic-logout-receipt')));assert.ok(receipt);assert.equal(receipt.live,0);assert.equal(receipt.disconnected,true);assert.equal(receipt.recording,false);assert.equal(receipt.listening,false);assert.equal(receipt.calls,0);assert.equal(receipt.draft,'Bản nháp cần giữ');
+ });
  await page.setViewportSize({width:390,height:844});await reset();await page.evaluate(async()=>{__micQA.mode='NotAllowedError';await startMediaRecorderListening();});await page.locator('#live-quick-input').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,'text-fallback-390.png')});
  const report={wholeStudio:true,syntheticDevices:true,realMicrophoneUsed:false,cloudWrites:0,realAiCalls:0,rows};fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));assert.equal(rows.filter(r=>!r.pass).length,0);
 }finally{if(browser)await browser.close();if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}}})().catch(e=>{console.error(e.stack);process.exitCode=1;});

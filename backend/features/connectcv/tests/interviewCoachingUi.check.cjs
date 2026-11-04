@@ -3,12 +3,12 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),express=require('express');
 const {chromium}=require('playwright-core');
 const {browserPath}=require('../src/services/browserConfig');
-const root=path.resolve(__dirname,'../public'),out=process.env.INTERVIEW_COACHING_QA_OUTPUT;
+const root=process.env.INTERVIEW_COACHING_RUNTIME_ROOT||path.resolve(__dirname,'../public'),out=process.env.INTERVIEW_COACHING_QA_OUTPUT;
 const pairCount=require('../src/services/interviewQuestionBank').listQuestions({industry:'software-engineering',level:'fresher',limit:100}).total;
 assert.ok(out&&!fs.existsSync(out),'Fresh owned output directory required');fs.mkdirSync(out,{recursive:true});
-let pending=null,hold=false,caseIdentity=0;const stats={provider:0,budget:0},rows=[];
+let pending=null,hold=false,failProvider=false,caseIdentity=0;const stats={provider:0,budget:0},rows=[];
 const geminiPath=require.resolve('../src/services/geminiService');
-require.cache[geminiPath]={loaded:true,exports:{callGeminiJSON:async prompt=>{stats.provider++;if(hold)return new Promise(resolve=>pending=resolve);return {relevance:'off_topic',correctness:'not_assessed',questionEvidence:'invented',answerEvidence:[],interviewerReply:'Rất logic PRIVATE_UNSUPPORTED_PRAISE'};}}};
+require.cache[geminiPath]={loaded:true,exports:{callGeminiJSON:async prompt=>{stats.provider++;if(failProvider)throw Error('SYNTHETIC_PROVIDER_UNAVAILABLE');if(hold)return new Promise(resolve=>pending=resolve);return {relevance:'off_topic',correctness:'not_assessed',questionEvidence:'invented',answerEvidence:[],interviewerReply:'Rất logic PRIVATE_UNSUPPORTED_PRAISE'};}}};
 process.env.FEATURE_STORE_BACKEND='file';
 const app=express();app.get('/ai/runtime.js',(q,s)=>s.type('js').send('window.connectCVParentOrigins=[];window.connectCVServerPdf=false;'));
 const source=process.env.INTERVIEW_COACHING_SOURCE_REF?require('node:child_process').execFileSync('git',['show',process.env.INTERVIEW_COACHING_SOURCE_REF+':backend/features/connectcv/public/index.html'],{encoding:'utf8'}):fs.readFileSync(path.join(root,'index.html'),'utf8');app.get('/ai/',(q,r)=>r.type('html').send(source));app.use('/ai',express.static(root));app.use('/api/interview',express.json(),(q,s,n)=>{q.user={id:'synthetic-coaching-'+caseIdentity};n();},require('../src/middlewares/featureSecurity').createFeatureSecurity({consumeBudget:async()=>{stats.budget++;}}),require('../src/routes/interview'));
@@ -22,7 +22,7 @@ app.use('/api',(q,s)=>s.status(401).json({success:false}));
   const qa=window.__coachingQA={audio:[],mics:0,posts:[],bankGets:[],syntheticPages:false,bankPending:null,holdBank:false};const native=fetch.bind(window);
   window.fetch=async(url,options={})=>{
    const route=String(url);if(route.includes('/tts'))return {ok:true,blob:async()=>new Blob(['synthetic'])};
-   if(route.includes('/live-chat'))qa.posts.push(JSON.parse(options.body));
+   if(route.includes('/live-chat')){qa.posts.push(JSON.parse(options.body));if(qa.replyMode==='pending-network')return new Promise((resolve,reject)=>qa.pendingReplyReject=reject);if(qa.replyMode==='network')throw Error('Synthetic disconnected transport');if(qa.replyMode==='invalid-json')return {json:async()=>{throw Error('Synthetic invalid JSON');}};}
    if(route.includes('/question-bank?'))qa.bankGets.push(route);
    if(qa.syntheticPages&&route.includes('/question-bank?')){const offset=Number(new URL(route,location.origin).searchParams.get('offset')||0);return {ok:true,json:async()=>({success:true,data:{total:21,offset,limit:20,nextOffset:offset===0?20:null,items:Array.from({length:offset===0?20:1},(_,i)=>({question:'<img src=x onerror=alert(1)> Câu giả lập '+(offset+i+1),answerSample:'Đáp án phân trang giả lập',keyPoints:['Một ý giả lập'],redFlags:['Không dùng trong ngân hàng thật']}))}})};}
    if(qa.holdBank&&route.includes('/question-bank?'))return {ok:true,json:()=>new Promise(resolve=>qa.bankPending=resolve)};
@@ -33,7 +33,7 @@ app.use('/api',(q,s)=>s.status(401).json({success:false}));
   Object.defineProperty(navigator,'brave',{value:undefined,configurable:true});
   Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia(){throw Error('Real microphone forbidden');}},configurable:true});
  });
- async function reset(){hold=false;pending=null;await page.goto(base+'/ai/?module=interview');await page.waitForFunction(()=>typeof startLiveInterview==='function');}
+ async function reset(){hold=false;failProvider=false;pending=null;await page.goto(base+'/ai/?module=interview');await page.waitForFunction(()=>typeof startLiveInterview==='function');}
  // Keep setup in actual user-visible controls; no external navigation or accounts.
  async function setup(){caseIdentity++;await reset();await page.locator('#int-industry').selectOption('software-engineering');await page.locator('#int-level').selectOption('fresher');await page.locator('#int-title').fill('Lập trình viên');await page.evaluate(()=>{switchIntSubMode('practice');switchIntMode('live');document.getElementById('handsfree-toggle').checked=false;});}
  async function test(name,fn){if(process.env.INTERVIEW_COACHING_CASE&&!name.includes(process.env.INTERVIEW_COACHING_CASE))return;await setup();try{await fn();rows.push({name,pass:true});}catch(error){rows.push({name,pass:false,error:error.message});}}
@@ -56,6 +56,34 @@ app.use('/api',(q,s)=>s.status(401).json({success:false}));
   await page.setViewportSize({width:923,height:764});await start();await page.evaluate(()=>sendCandidateLiveAnswer('Em không biết câu này.'));const before={...stats};
   await page.getByRole('button',{name:'Kết thúc',exact:false}).click();await page.waitForFunction(()=>!document.getElementById('live-summary-result').classList.contains('hidden'));
   const report=await page.locator('#live-summary-result').innerText();assert.match(report,/bỏ qua/);assert.doesNotMatch(report,/\[S - Situation\]|0\/10 điểm|có trích dẫn nguồn cho/);assert.deepEqual(stats,before);
+ });
+ for(const mode of ['provider','network','invalid-json'])await test('failed-reply-draft-and-retry-'+mode,async()=>{
+  await start();const first=(await state()).id,answer='Em sẽ kiểm tra yêu cầu và phản hồi trước khi kết luận nguyên nhân.';const before={...stats};failProvider=mode==='provider';await page.evaluate(mode=>{__coachingQA.replyMode=mode;},mode);await page.locator('#live-quick-input').fill(answer);await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();await page.waitForFunction(()=>!isAISpeakingOrThinking);
+  assert.equal(await page.locator('#live-quick-input').inputValue(),answer,'Failed submission must restore a retryable draft');assert.equal((await state()).id,first);assert.deepEqual((await state()).history.filter((x,i)=>i%2===1),[],'Failed answer must not be counted as an accepted transcript turn');
+  failProvider=false;await page.evaluate(()=>{__coachingQA.replyMode=null;});await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();await page.waitForFunction(()=>liveBankAsked.length===2);
+  const current=await state();assert.equal(current.history.filter(x=>x===answer).length,1,'Retry must commit one source answer');assert.equal(current.posts.at(-1).history.filter(x=>x.role==='candidate'&&x.message===answer).length,1);assert.notEqual(current.id,first);assert.equal(stats.provider-before.provider,mode==='provider'?2:1);
+ });
+ await test('failed-reply-draft-and-retry-preserves-newer-typing',async()=>{
+  await start();await page.evaluate(()=>{__coachingQA.replyMode='pending-network';});await page.locator('#live-quick-input').fill('Câu trả lời đang gửi.');await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();await page.waitForFunction(()=>typeof __coachingQA.pendingReplyReject==='function');await page.locator('#live-quick-input').fill('Bản nháp mới đang sửa.');await page.evaluate(()=>__coachingQA.pendingReplyReject(Error('Synthetic delayed disconnect')));await page.waitForFunction(()=>!isAISpeakingOrThinking);assert.equal(await page.locator('#live-quick-input').inputValue(),'Bản nháp mới đang sửa.');assert.equal((await state()).history.length,1);assert.equal((await state()).asked.length,1);
+ });
+ for(const acceptedFirst of [false,true])await test('end-pending-reply-keeps-draft-and-excludes-pending-'+acceptedFirst,async()=>{
+  await start();if(acceptedFirst)await page.evaluate(()=>sendCandidateLiveAnswer('GET dùng để đọc tài nguyên.'));const stable=(await state()).history.slice();hold=true;const answer='Em sẽ kiểm tra log trong lượt đang chờ.';await page.locator('#live-quick-input').fill(answer);await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();for(let i=0;i<40&&!pending;i++)await new Promise(r=>setTimeout(r,10));assert.ok(pending);
+  await page.locator('button[onclick="endLiveInterview()"]').click();await page.waitForFunction(()=>!document.getElementById('live-summary-result').classList.contains('hidden'));const before=await page.locator('#live-summary-result').innerText();assert.deepEqual((await state()).history,stable);assert.doesNotMatch(before,/lượt đang chờ/);if(acceptedFirst)assert.match(before,/1 lượt/);else assert.match(before,/Chưa có câu trả lời/);
+  pending({relevance:'on_topic',correctness:'adequate',questionEvidence:'untrusted late response',answerEvidence:[answer],interviewerReply:'PRIVATE_LATE_PENDING'});await page.waitForTimeout(120);assert.deepEqual((await state()).history,stable);assert.equal(await page.locator('#live-summary-result').innerText(),before);assert.equal(await page.locator('#live-quick-input').inputValue(),answer,'Cancelled pending answer must remain available outside report');
+ });
+ await test('reply-race-double-send-dispatches-one-source-answer',async()=>{
+  await start();hold=true;const answer='Em sẽ kiểm tra cấu trúc yêu cầu trước khi xử lý.';const before={...stats};await page.locator('#live-quick-input').fill(answer);await page.locator('button[onclick="sendQuickLiveAnswer()"]').dblclick();for(let i=0;i<40&&!pending;i++)await new Promise(r=>setTimeout(r,10));assert.ok(pending);assert.equal((await state()).posts.length,2,'Start plus exactly one user reply');assert.equal(stats.provider-before.provider,1);
+  pending({relevance:'off_topic',correctness:'not_assessed',questionEvidence:'untrusted',answerEvidence:[]});await page.waitForFunction(()=>liveBankAsked.length===2);assert.equal((await state()).history.filter(x=>x===answer).length,1);
+ });
+ await test('reply-race-replacement-discards-late-old-source-answer',async()=>{
+  await start();hold=true;const old='Câu cũ đang chờ xử lý.',newer='Em sẽ đối chiếu yêu cầu hiện tại trước khi xử lý.';await page.locator('#live-quick-input').fill(old);await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();for(let i=0;i<40&&!pending;i++)await new Promise(r=>setTimeout(r,10));assert.ok(pending);const oldResolve=pending;hold=false;await page.locator('#live-quick-input').fill(newer);await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();await page.waitForFunction(()=>liveBankAsked.length===2);const before=(await state());oldResolve({relevance:'on_topic',correctness:'adequate',questionEvidence:'PRIVATE_OLD',answerEvidence:[old],interviewerReply:'PRIVATE_LATE'});await page.waitForTimeout(120);const after=await state();assert.deepEqual(after.history,before.history);assert.equal(after.id,before.id);assert.equal(after.history.filter(x=>x===old).length,0);assert.equal(after.history.filter(x=>x===newer).length,1);assert.equal(await page.locator('#live-quick-input').inputValue(),'');
+ });
+ for(const viewport of [{width:360,height:640},{width:390,height:844},{width:768,height:1024}])await test('responsive-live-controls-'+viewport.width,async()=>{
+  await page.setViewportSize(viewport);await start();
+  for(const selector of ['#live-quick-input','button[onclick="sendQuickLiveAnswer()"]','#btn-live-mic','button[onclick="endLiveInterview()"]']){
+   const control=page.locator(selector);await control.scrollIntoViewIfNeeded();const box=await control.boundingBox();assert.ok(box&&box.x>=0&&box.x+box.width<=viewport.width+1,'Control outside viewport: '+selector+' '+JSON.stringify(box));if(selector!=='#live-quick-input')await control.click({trial:true});
+  }
+  await page.locator('#live-quick-input').fill('Câu khác đi ạ.');await page.locator('button[onclick="sendQuickLiveAnswer()"]').click();await page.waitForFunction(()=>liveBankAsked.length===2);await page.locator('button[onclick="endLiveInterview()"]').click();await page.waitForFunction(()=>!document.getElementById('live-summary-result').classList.contains('hidden'));
  });
  await page.setViewportSize({width:390,height:844});await setup();await page.evaluate(()=>showInterviewBank());await start();await page.screenshot({path:path.join(out,'coaching-mobile.png'),fullPage:true});
  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({rows,stats,realAiCalls:0,realMicrophone:false,productionWrites:0},null,2));console.log(JSON.stringify({rows,stats}));assert.equal(rows.filter(x=>!x.pass).length,0);

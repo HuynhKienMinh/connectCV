@@ -23,6 +23,10 @@ function groundSummary(result,pairs){
  const rows=Array.isArray(result.qaBreakdown)?result.qaBreakdown:[];
  const qaBreakdown=pairs.map(pair=>{
   if(pair.skipped)return {...pair,score:null,status:'skipped',suggestedStarAnswer:null,strengths:[],verifiedComponents:[],rejectedComponents:[],followUpQuestions:[],critique:'Đã bỏ qua hoặc chưa có câu trả lời. Không chấm điểm và không yêu cầu bổ sung STAR cho lượt này.'};
+  // Unknown/free-form questions have no trusted rubric. Do not classify them
+  // from client metadata or ask a STAR evaluator to invent their question type.
+  if(!pair.answerType)return {...pair,score:null,status:'unclassified',suggestedStarAnswer:null,strengths:[],verifiedComponents:[],rejectedComponents:[],followUpQuestions:[],
+   critique:'Chưa xác định được loại câu hỏi từ ngân hàng. Giữ nguyên câu trả lời, chưa chấm điểm hoặc áp dụng STAR; cần đối chiếu đúng loại câu hỏi trước khi đánh giá.'};
   if(pair.answerType&&pair.answerType!=='behavioral'){
    const source=require('./interviewQuestionBank').getQuestion(pair.questionId);
    return {...pair,score:null,status:'reference_only',suggestedStarAnswer:null,strengths:[],verifiedComponents:[],rejectedComponents:[],followUpQuestions:[],
@@ -51,5 +55,5 @@ function groundSummary(result,pairs){
   rating:overallScore===null?'Chưa xác minh':overallScore>=8.5?'Xuất Sắc':overallScore>=7?'Rất Tốt':'Cần Trau Dồi Thêm',
   summary:`Đã ghi nhận ${pairs.length} lượt, trong đó ${pairs.filter(p=>p.skipped).length} lượt bỏ qua/chưa trả lời không được chấm. Chỉ câu hỏi hành vi dùng STAR; câu hỏi kiến thức và tình huống được đối chiếu trực tiếp với đáp án tham khảo. Điểm chưa xác minh được để trống.`};
 }
-function needsModel(pair){return !pair.skipped&&(!pair.answerType||pair.answerType==='behavioral');}
+function needsModel(pair){return !pair.skipped&&pair.answerType==='behavioral';}
 module.exports={answeredPairs,groundSummary,summaryVersionError,needsModel};

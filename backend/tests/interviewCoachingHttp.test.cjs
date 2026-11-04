@@ -117,3 +117,21 @@ test('summary bank knowledge and skip are reference-only without provider or AI 
  assert.equal(f.stats.prompts.length,0);assert.equal(f.stats.budget.length,0);
  const bad=await f.request({path:'/live-summary',body:{reportVersion:2,history:[null]}});assert.equal(bad.status,400);
 });
+
+test('unclassified free-form knowledge summary preserves answer without STAR, provider or budget',async t=>{
+ const f=await fixture(t,{provider:async()=>{throw Error('Must not classify free-form as behavioral');}});
+ const answer='It stores reusable responses.';
+ const out=await f.request({path:'/live-summary',body:{reportVersion:2,history:[{role:'interviewer',message:'What is an HTTP cache?',answerType:'behavioral',questionId:'swe-fresher-001'},{role:'candidate',message:answer}]}});
+ assert.equal(out.status,200);const row=out.body.data.qaBreakdown[0];assert.equal(row.status,'unclassified');assert.equal(row.candidateAnswer,answer);assert.equal(row.score,null);assert.equal(row.suggestedStarAnswer,null);assert.deepEqual(row.strengths,[]);assert.equal(out.cache,'no-store');assert.equal(f.stats.prompts.length,0);assert.equal(f.stats.budget.length,0);
+});
+
+test('mixed-summary separates skip, knowledge, behavioral and unclassified sources',async t=>{
+ const records=require('../features/connectcv/assets/interview-bank/seed.json').records,knowledge=records.find(x=>x.answerType==='knowledge'),behavioral=records.find(x=>x.answerType==='behavioral');const behavioralAnswer='Tôi đã trao đổi với nhóm để làm rõ trách nhiệm.';
+ const fakeRows=[1,2,4].map(n=>({answerId:'answer-'+n,score:10,suggestedStarAnswer:{action:'PRIVATE_UNSUPPORTED_STAR'},strengths:['PRIVATE_FAKE_STRENGTH']}));fakeRows.push({answerId:'answer-3',score:4,suggestedStarAnswer:{action:behavioralAnswer}});
+ const f=await fixture(t,{provider:async()=>({overallScore:10,strengths:['PRIVATE_FAKE_STRENGTH'],qaBreakdown:fakeRows})});
+ const source=[{role:'interviewer',questionId:knowledge.id,message:knowledge.question},{role:'candidate',message:'Em không biết câu này.'},{role:'interviewer',questionId:knowledge.id,message:knowledge.question},{role:'candidate',message:'PRIVATE_KNOWLEDGE_SOURCE Chỉ là câu trả lời giả.'},{role:'interviewer',questionId:behavioral.id,message:behavioral.question},{role:'candidate',message:behavioralAnswer},{role:'interviewer',questionId:knowledge.id,answerType:'behavioral',message:'Explain a cache in this custom question.'},{role:'candidate',message:'PRIVATE_UNCLASSIFIED_SOURCE It stores responses.'}];
+ const out=await f.request({path:'/live-summary',body:{reportVersion:2,history:source}});assert.equal(out.status,200);assert.equal(out.cache,'no-store');assert.equal(f.stats.prompts.length,1);assert.deepEqual(f.stats.budget,['A']);const prompt=f.stats.prompts[0];assert.ok(prompt.includes(behavioralAnswer));assert.doesNotMatch(prompt,/PRIVATE_KNOWLEDGE_SOURCE|PRIVATE_UNCLASSIFIED_SOURCE|Em không biết câu này/);
+ const report=out.body.data,rows=report.qaBreakdown;assert.equal(rows.length,4);assert.equal(report.overallScore,null);assert.equal(rows[0].status,'skipped');assert.equal(rows[1].status,'reference_only');assert.equal(rows[3].status,'unclassified');
+ for(const i of [0,1,3]){assert.equal(rows[i].score,null);assert.equal(rows[i].suggestedStarAnswer,null);assert.deepEqual(rows[i].strengths,[]);assert.deepEqual(rows[i].followUpQuestions,[]);}
+ assert.equal(rows[2].suggestedStarAnswer.action,behavioralAnswer);assert.equal(rows[1].referenceAnswer,knowledge.answerSample);for(let i=0;i<4;i++)assert.equal(rows[i].candidateAnswer,source[i*2+1].message);assert.doesNotMatch(JSON.stringify(report),/PRIVATE_UNSUPPORTED_STAR|PRIVATE_FAKE_STRENGTH/);
+});

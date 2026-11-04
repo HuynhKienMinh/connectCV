@@ -3932,7 +3932,10 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
     function cancelLiveReply() {
       const operation = liveReplyOperation;
       liveReplyOperation = null;
-      if (operation) operation.controller.abort();
+      if (operation) {
+        operation.restoreDraft?.();
+        operation.controller.abort();
+      }
     }
     function cancelLiveTranscription() {
       const operation = liveTranscribeOperation;
@@ -4433,7 +4436,9 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
             return;
           }
           if (event.error === 'network') {
-            console.warn('Web Speech API network warning. Giữ nguyên phiên...');
+            // Recognition may end with an incomplete transcript. Detach its
+            // callbacks and VAD timer instead of submitting/restarting onend.
+            offerInterviewTextInput();
             return;
           }
           offerInterviewTextInput();
@@ -4841,8 +4846,13 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
       const quickInput = document.getElementById('live-quick-input');
       if (quickInput) quickInput.value = '';
 
-      appendTranscriptMessage('candidate', answerText);
-      liveInterviewHistory.push({ role: 'candidate', message: answerText });
+      const answerTurn = { role: 'candidate', message: answerText };
+      let replyCommitted = false;
+      const restoreFailedReplyDraft = () => {
+        // Preserve anything typed while the request was pending.
+        if (!replyCommitted && quickInput && !quickInput.value) quickInput.value = answerText;
+      };
+      operation.restoreDraft = restoreFailedReplyDraft;
 
       setLiveOrbState('thinking');
       updateLiveCaption('thinking', 'AI đang lắng nghe và suy luận câu hỏi tiếp theo...');
@@ -4855,7 +4865,7 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
             jobTitle: document.getElementById('int-title').value,
             jdText: document.getElementById('int-jd').value,
             candidateProfile: document.getElementById('int-exp').value,
-            history: liveInterviewHistory.slice(-8).map(row=>({role:row.role,message:String(row.message||'').slice(0,3000)})),
+            history: [...liveInterviewHistory, answerTurn].slice(-8).map(row=>({role:row.role,message:String(row.message||'').slice(0,3000)})),
             message: answerText,
             ...liveBankRequest(),
             action: 'reply'
@@ -4865,6 +4875,9 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
         const data = await res.json();
         if (!ownsLiveReply(operation)) return;
         if (data.success && data.data) {
+          liveInterviewHistory.push(answerTurn);
+          appendTranscriptMessage('candidate', answerText);
+          replyCommitted = true;
           acceptLiveBankTurn(data.data);
           const reply = data.data.interviewerReply || data.data.reply;
           appendTranscriptMessage('interviewer', reply);
@@ -4879,12 +4892,14 @@ Em xử lý race condition thế nào khi có 1000 request?" rows="4"></textarea
           if(liveBankComplete){stopLiveListening();isAISpeakingOrThinking=false;setLiveOrbState('idle','Bộ câu hỏi hiện tại đã hết. Bạn có thể xem lại hoặc bắt đầu phiên mới.');}
         } else {
           isAISpeakingOrThinking = false;
+          restoreFailedReplyDraft();
           updateLiveCaption('error', 'Lỗi: ' + (data.message || 'Không thể nhận phản hồi'));
           setLiveOrbState('idle');
         }
       } catch (err) {
         if (!ownsLiveReply(operation)) return;
         isAISpeakingOrThinking = false;
+        restoreFailedReplyDraft();
         updateLiveCaption('error', 'Chưa kết nối được. Bạn có thể thử lại.');
         setLiveOrbState('idle');
       } finally {

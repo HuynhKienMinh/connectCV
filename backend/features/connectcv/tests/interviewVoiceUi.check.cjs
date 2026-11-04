@@ -1,4 +1,5 @@
 'use strict';
+const {browserPath}=require('../src/services/browserConfig');
 // Actual Studio controller with deferred synthetic transport/audio; no real device/AI.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),express=require('express');
 const {execFileSync}=require('node:child_process'),{chromium}=require('playwright-core');
@@ -10,7 +11,7 @@ app.get('/ai/runtime.js',(q,s)=>s.type('js').send('window.connectCVParentOrigins
 app.get('/ai/',(q,s)=>s.type('html').send(source));app.use('/ai',express.static(root));app.use('/api',(q,s)=>s.status(401).json({success:false,message:'Synthetic unavailable'}));
 (async()=>{let server,browser;try{
  server=app.listen(0,'127.0.0.1');await new Promise((r,j)=>{server.once('listening',r);server.once('error',j);});const base='http://127.0.0.1:'+server.address().port;
- browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:chromium.executablePath()});const context=await browser.newContext({viewport:{width:1366,height:900}}),page=await context.newPage();page.setDefaultTimeout(5000);
+ browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:browserPath(process.env,chromium)});const context=await browser.newContext({viewport:{width:1366,height:900}}),page=await context.newPage();page.setDefaultTimeout(5000);
  await context.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  await page.addInitScript(()=>{
   const qa=window.__voiceQA={requests:[],audio:[],utterances:[],recognizers:[],urls:[],revoked:[],playPending:false,playRejects:[],blobResolvers:[]};
@@ -29,10 +30,19 @@ app.get('/ai/',(q,s)=>s.type('html').send(source));app.use('/ai',express.static(
  });
  const reset=async()=>{await page.goto(base+'/ai/?module=interview');await page.waitForFunction(()=>typeof playNaturalVoice==='function');await page.evaluate(()=>{switchIntSubMode('practice');switchIntMode('live');liveInterviewHistory=[{role:'interviewer',message:'Câu hỏi giả.'}];isAISpeakingOrThinking=false;document.getElementById('live-quick-input').value='Nháp mới';document.getElementById('handsfree-toggle').checked=true;});};
  const state=()=>page.evaluate(()=>({audio:__voiceQA.audio.length,playing:__voiceQA.audio.filter(a=>!a.paused).length,speech:__voiceQA.utterances.length,mics:__voiceQA.recognizers.length,thinking:isAISpeakingOrThinking,draft:document.getElementById('live-quick-input').value,caption:document.getElementById('live-caption-text').innerText,revoked:__voiceQA.revoked.length,urls:__voiceQA.urls.length}));
- async function test(phase,fn){try{await reset();await fn();rows.push({phase,pass:true});}catch(e){rows.push({phase,pass:false,error:e.message.slice(0,1000),state:await state().catch(()=>null)});}}
+ async function test(phase,fn){if(process.env.INTERVIEW_VOICE_CASE&&!phase.includes(process.env.INTERVIEW_VOICE_CASE))return;try{await reset();await fn();rows.push({phase,pass:true});}catch(e){rows.push({phase,pass:false,error:e.message.slice(0,1000),state:await state().catch(()=>null)});}}
  const begin=text=>page.evaluate(text=>{window.voiceTask=playNaturalVoice(text);},text);
  const finish=()=>page.evaluate(async()=>{await endLiveInterview();});
  const respond=i=>page.evaluate(i=>{__voiceQA.respond(i);},i);
+ for(const surface of ['script','eval','pagehide'])await test('surface-exit-cancels-pending-tts-'+surface,async()=>{
+  await begin('Câu hỏi của phiên sắp đóng');await page.evaluate(surface=>{if(surface==='script')switchIntMode('script');else if(surface==='eval')switchIntSubMode('eval');else window.dispatchEvent(new Event(surface==='pagehide'?'pagehide':'connectcv:logout'));},surface);
+  assert.equal(await page.evaluate(()=>__voiceQA.requests[0].signal.aborted),true);await respond(0);await page.evaluate(()=>voiceTask);await page.waitForTimeout(650);const s=await state();assert.equal(s.audio,0);assert.equal(s.mics,0);assert.equal(s.speech,0);assert.equal(s.thinking,false);assert.equal(s.draft,'Nháp mới');
+ });
+ await test('logout-reload-records-pending-tts-cancel-before-context-is-destroyed',async()=>{
+  await begin('Câu hỏi phiên cũ');await page.evaluate(()=>window.addEventListener('connectcv:logout',()=>sessionStorage.setItem('qa-tts-logout-receipt',JSON.stringify({aborted:__voiceQA.requests[0].signal.aborted,audio:__voiceQA.audio.length,speech:__voiceQA.utterances.length,mics:__voiceQA.recognizers.length,thinking:isAISpeakingOrThinking,draft:document.getElementById('live-quick-input').value})),{once:true}));
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.evaluate(()=>{setTimeout(()=>window.dispatchEvent(new Event('connectcv:logout')),0);})]);
+  const receipt=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('qa-tts-logout-receipt')));assert.ok(receipt);assert.equal(receipt.aborted,true);assert.equal(receipt.audio,0);assert.equal(receipt.speech,0);assert.equal(receipt.mics,0);assert.equal(receipt.thinking,false);assert.equal(receipt.draft,'Nháp mới');
+ });
  await test('late-tts-response-after-end-cannot-play',async()=>{await begin('Câu cũ');await finish();await respond(0);await page.evaluate(()=>voiceTask);assert.equal((await state()).audio,0);assert.equal((await state()).thinking,false);});
  await test('superseded-response-cannot-replace-new-voice',async()=>{await begin('Câu cũ');await begin('Câu mới');await respond(1);await page.evaluate(()=>voiceTask);await respond(0);await page.waitForTimeout(50);const s=await state();assert.equal(s.audio,1);assert.match(s.caption,/Câu mới/);assert.equal(await page.evaluate(()=>__voiceQA.requests[0].signal.aborted),true);});
  await test('late-blob-after-end-cannot-create-object-url',async()=>{await begin('Câu cũ');await page.evaluate(()=>__voiceQA.respond(0,true));await page.waitForFunction(()=>__voiceQA.blobResolvers.length===1);await finish();await page.evaluate(async()=>{__voiceQA.blobResolvers[0]();await voiceTask;});assert.equal((await state()).urls,0);});

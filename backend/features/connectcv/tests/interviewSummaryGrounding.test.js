@@ -1,6 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {answeredPairs,groundSummary}=require('../src/services/interviewSummaryGrounding');
-const history=[{role:'interviewer',message:'How did you improve the query?'},{role:'candidate',message:'I added an index. It changed from 200ms to 120ms.'},{role:'interviewer',message:'Unanswered follow-up?'}];
+const behavioralQuestion=require('../assets/interview-bank/seed.json').records.find(row=>row.answerType==='behavioral');
+const history=[{role:'interviewer',questionId:behavioralQuestion.id,message:behavioralQuestion.question},{role:'candidate',message:'I added an index. It changed from 200ms to 120ms.'},{role:'interviewer',message:'Unanswered follow-up?'}];
 test('unanswered follow-up is excluded and original answer remains authoritative',()=>{
  const pairs=answeredPairs(history);assert.equal(pairs.length,1);
  const result=groundSummary({overallScore:10,qaBreakdown:[{answerId:'answer-1',question:'Invented question',candidateAnswer:'Used Redis and reached 5ms',score:8,suggestedStarAnswer:{action:'I added an index.',result:'Reached 5ms'}},{answerId:'answer-2',score:10}]},pairs);
@@ -34,4 +35,13 @@ test('bank question ID cannot assign an unrelated rubric and behavioral answers 
  const forged=answeredPairs([{role:'interviewer',questionId:'swe-fresher-001',message:'Describe a real conflict.'},{role:'candidate',message:'I listened.'}]);assert.equal(forged[0].answerType,undefined);
  const pairs=answeredPairs([{role:'interviewer',questionId:q.id,message:q.question},{role:'candidate',message:'Tôi đã trao đổi với nhóm.'}]);assert.equal(needsModel(pairs[0]),true);assert.equal(needsModel({...pairs[0],skipped:true}),false);
  const out=groundSummary({qaBreakdown:[{answerId:'answer-1',score:4,suggestedStarAnswer:{action:'Tôi đã trao đổi với nhóm.'}}]},pairs);assert.ok(out.qaBreakdown[0].suggestedStarAnswer);
+});
+
+// Free-form/community questions have no trusted bank type: never infer behavioral.
+test('unclassified knowledge or forged category cannot enter STAR scoring',()=>{
+ const {needsModel}=require('../src/services/interviewSummaryGrounding');
+ const pairs=answeredPairs([{role:'interviewer',message:'What is an HTTP cache?',answerType:'behavioral'},{role:'candidate',message:'It stores reusable responses.'}]);
+ assert.equal(needsModel(pairs[0]),false);
+ const out=groundSummary({qaBreakdown:[{answerId:'answer-1',score:10,suggestedStarAnswer:{action:'It stores reusable responses.'}}]},pairs);
+ const row=out.qaBreakdown[0];assert.equal(row.status,'unclassified');assert.equal(row.score,null);assert.equal(row.suggestedStarAnswer,null);assert.deepEqual(row.strengths,[]);assert.deepEqual(row.followUpQuestions,[]);assert.equal(row.candidateAnswer,'It stores reusable responses.');assert.equal(row.referenceAnswer,undefined);
 });

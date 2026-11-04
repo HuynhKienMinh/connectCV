@@ -31,3 +31,16 @@ test('the full 1000-question ID list fits admission without removing the safety 
  assert.ok(prepareLiveInput({...scope,action:'start',askedQuestionIds:[...ids,'extra']}).error);
  assert.ok(prepareLiveInput({...scope,action:'start',skippedTopics:Array(1001).fill('topic')}).error);
 });
+
+for(const industry of bank.catalog().industries)for(const level of bank.catalog().levels)test('cross-sector complete skip session stays scoped: '+industry.id+'/'+level.id,()=>{
+ const scope={industry:industry.id,level:level.id};const total=bank.listQuestions({...scope,limit:100}).total;assert.ok(total>0);
+ const start=prepareLiveInput({...scope,action:'start'});assert.equal(start.error,undefined);let turn=decorateTurn({},start.value,start.plan);const seenIds=new Set(),seenTopics=new Set();let attempts=0;
+ while(!turn.sessionComplete){
+  const question=turn.currentQuestion;assert.ok(question);assert.equal(question.industry,scope.industry);assert.equal(question.level,scope.level);assert.ok(!seenIds.has(question.id));assert.ok(!seenTopics.has(question.topic));seenIds.add(question.id);seenTopics.add(question.topic);
+  const prepared=prepareLiveInput({...scope,action:'reply',message:'Em không biết câu này.',currentQuestionId:question.id,askedQuestionIds:turn.askedQuestionIds,skippedTopics:turn.skippedTopics});assert.equal(prepared.error,undefined);assert.equal(prepared.plan.local,true);turn=decorateTurn({},prepared.value,prepared.plan);
+  for(const topic of seenTopics)assert.ok(turn.skippedTopics.includes(topic));assert.ok(++attempts<=total,'Must terminate without topic/ID recycling or another-sector fallback');
+ }
+ assert.equal(turn.currentQuestion,null);assert.equal(turn.industry,scope.industry);assert.equal(turn.level,scope.level);assert.ok(attempts>0);assert.equal(turn.bankStatus,'editorial_draft');
+ const foreign=bank.catalog().industries.find(x=>x.id!==scope.industry),foreignQuestion=bank.selectQuestion({industry:foreign.id,level:scope.level});assert.ok(prepareLiveInput({...scope,action:'reply',message:'Câu trả lời giả.',currentQuestionId:foreignQuestion.id}).error,'Foreign-sector current question must be rejected');
+ const wrongLevel=bank.catalog().levels.find(x=>x.id!==scope.level),wrongLevelQuestion=bank.selectQuestion({industry:scope.industry,level:wrongLevel.id});assert.ok(prepareLiveInput({...scope,action:'reply',message:'Câu trả lời giả.',currentQuestionId:wrongLevelQuestion.id}).error,'Wrong-level current question must be rejected');
+});
