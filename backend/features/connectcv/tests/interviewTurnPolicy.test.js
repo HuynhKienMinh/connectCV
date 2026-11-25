@@ -133,3 +133,57 @@ test('complete admissions retain deterministic transitions including an explicit
     assert.equal(detectTurnIntent(text).type, 'no_answer', text);
   }
 });
+
+test('spoken lowercase voice transcripts match capitalized punctuated evidence without accepting fragments', () => {
+  const spoken = 'em sẽ kiểm tra log siem và xác minh trạng thái mfa trước khi cô lập máy';
+  const ok = groundLiveAssessment(
+    { relevance: 'on_topic', correctness: 'adequate', questionEvidence: question, answerEvidence: ['Em sẽ kiểm tra log SIEM và xác minh trạng thái MFA trước khi cô lập máy.'], missingPoints: [] },
+    { ...context, candidateAnswer: spoken }
+  );
+  assert.equal(ok.assessment.status, 'on_topic');
+  assert.equal(ok.assessment.sourceEvidenceVerified, true);
+  const frag = groundLiveAssessment(
+    { relevance: 'on_topic', correctness: 'adequate', questionEvidence: question, answerEvidence: ['xác minh trạng thái MFA trước khi cô lập máy.'], missingPoints: [] },
+    { ...context, candidateAnswer: spoken }
+  );
+  assert.equal(frag.assessment.status, 'unverified');
+  assert.equal(frag.assessment.sourceEvidenceVerified, false);
+});
+
+test('natural live HR reply with follow-up and coaching tip works while still blocking flattery and invented metrics', () => {
+  const natural = groundLiveAssessment(
+    {
+      relevance: 'on_topic',
+      correctness: 'partial',
+      hrReply: 'Bạn đi đúng hướng khi kiểm tra thời gian từng bước và truy vấn cơ sở dữ liệu. Tuy nhiên cần lưu ý đo cả độ trễ mạng và cache hit rate trước khi tối ưu.',
+      coachingTip: 'Nên bổ sung đo lường từng lớp (DB, mạng, cache) để khoanh vùng bottleneck nhanh hơn.',
+      followUpQuestion: 'Nếu câu truy vấn chậm do thiếu index trên bảng lớn, bạn kiểm tra kế hoạch thực thi bằng cách nào?',
+      questionEvidence: question,
+      answerEvidence: [answer],
+      missingPoints: ['Kiểm tra execution plan']
+    },
+    { ...context, allowFollowUp: true }
+  );
+  assert.equal(natural.decision, 'follow_up');
+  assert.equal(natural.isFollowUp, true);
+  assert.match(natural.reply, /đo cả độ trễ mạng/);
+  assert.match(natural.reply, /kế hoạch thực thi bằng cách nào\?$/);
+  assert.doesNotMatch(natural.reply, /Chưa xác minh/);
+  assert.equal(natural.quickFeedback, 'Nên bổ sung đo lường từng lớp (DB, mạng, cache) để khoanh vùng bottleneck nhanh hơn.');
+
+  // Flattery or invented metrics in hrReply must be blocked
+  const flattering = groundLiveAssessment(
+    {
+      relevance: 'on_topic',
+      correctness: 'adequate',
+      hrReply: 'Câu trả lời rất logic và xuất sắc, bạn đã giảm độ trễ 99% rồi!',
+      coachingTip: 'Tuyệt vời!',
+      followUpQuestion: 'Quá đỉnh, kể thêm nhé?',
+      questionEvidence: question,
+      answerEvidence: []
+    },
+    { ...context, allowFollowUp: true }
+  );
+  assert.equal(flattering.isFollowUp, false);
+  assert.doesNotMatch(flattering.reply, /rất logic|xuất sắc|99%|Tuyệt vời|Quá đỉnh/i);
+});

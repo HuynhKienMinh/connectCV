@@ -66,7 +66,9 @@ const MODEL_CHAIN = [
 /**
  * Gọi Gemini AI sinh JSON — Kết hợp Auto-Failover Key Pool + Model Fallback
  */
-async function callGeminiJSON(prompt, preferredModel = 'gemini-2.5-flash-lite') {
+async function callGeminiJSON(prompt, preferredModel = 'gemini-2.5-flash-lite', options = {}) {
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 45000;
+  const maxOutputTokens = Number.isFinite(options.maxOutputTokens) && options.maxOutputTokens > 0 ? options.maxOutputTokens : 8192;
   return keyManager.executeWithRetry(async (activeApiKey) => {
     const client = new GoogleGenerativeAI(activeApiKey);
     const modelsToTry = [preferredModel, ...MODEL_CHAIN.filter(m => m !== preferredModel)];
@@ -76,12 +78,12 @@ async function callGeminiJSON(prompt, preferredModel = 'gemini-2.5-flash-lite') 
       try {
         const model = client.getGenerativeModel({
           model: modelName,
-          generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 0 } }
-        }, { timeout: 45000 });
+          generationConfig: { responseMimeType: 'application/json', maxOutputTokens, thinkingConfig: { thinkingBudget: 0 } }
+        }, { timeout: timeoutMs });
 
         const result = await withTimeout(
           model.generateContent(prompt),
-          45000
+          timeoutMs
         );
 
         const text = result.response.text();

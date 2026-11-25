@@ -44,3 +44,31 @@ for(const industry of bank.catalog().industries)for(const level of bank.catalog(
  const foreign=bank.catalog().industries.find(x=>x.id!==scope.industry),foreignQuestion=bank.selectQuestion({industry:foreign.id,level:scope.level});assert.ok(prepareLiveInput({...scope,action:'reply',message:'Câu trả lời giả.',currentQuestionId:foreignQuestion.id}).error,'Foreign-sector current question must be rejected');
  const wrongLevel=bank.catalog().levels.find(x=>x.id!==scope.level),wrongLevelQuestion=bank.selectQuestion({industry:scope.industry,level:wrongLevel.id});assert.ok(prepareLiveInput({...scope,action:'reply',message:'Câu trả lời giả.',currentQuestionId:wrongLevelQuestion.id}).error,'Wrong-level current question must be rejected');
 });
+
+test('cybersecurity candidates are routed to cybersecurity even when selecting umbrella IT',()=>{
+ const soc=prepareLiveInput({action:'start',industry:'software-engineering',level:'junior',jobTitle:'SOC Analyst',jdText:'Giám sát cảnh báo SIEM, Splunk, triage sự cố an ninh mạng và EDR.',candidateProfile:'2 năm làm SOC Analyst, Wazuh, Wireshark, ứng cứu sự cố.'});
+ assert.equal(soc.error,undefined);
+ assert.equal(soc.value.industry,'cybersecurity');
+ assert.equal(soc.plan.next.industry,'cybersecurity');
+ assert.match(soc.plan.next.topic+' '+soc.plan.next.question,/siem|soc|edr|alert|malware|phishing|log|incident/i);
+
+ const pentest=prepareLiveInput({action:'start',industry:'software-engineering',level:'junior',jobTitle:'Web Penetration Tester',jdText:'Kiểm thử xâm nhập ứng dụng web theo OWASP, Burp Suite, đánh giá SQLi, XSS, SSRF, JWT.',candidateProfile:'Thực hiện pentest web và API bằng Burp Suite, báo cáo lỗ hổng OWASP.'});
+ assert.equal(pentest.error,undefined);
+ assert.equal(pentest.value.industry,'cybersecurity');
+ assert.equal(pentest.plan.next.industry,'cybersecurity');
+ assert.notEqual(pentest.plan.next.id,soc.plan.next.id,'SOC and Pentest profiles must not receive identical opening questions');
+
+ const implicitCyber=prepareLiveInput({action:'start',industry:'',level:'middle',jobTitle:'Kỹ sư An toàn thông tin',jdText:'Thiết kế Zero Trust, bảo mật Kubernetes và Cloud IAM.',candidateProfile:'DevSecOps, AWS IAM, STRIDE threat modeling.'});
+ assert.equal(implicitCyber.error,undefined);
+ assert.equal(implicitCyber.value.industry,'cybersecurity');
+ assert.equal(implicitCyber.plan.next.industry,'cybersecurity');
+});
+
+test('distinct software-engineering profiles get tailored non-identical openings without off-track JS trivia for backend',()=>{
+ const frontend=prepareLiveInput({action:'start',industry:'software-engineering',level:'fresher',jobTitle:'Frontend JavaScript Developer',jdText:'Phát triển giao diện bằng JavaScript, React, closure, spread và xử lý mảng map.',candidateProfile:'Thực tập sinh React, JavaScript, TypeScript, CSS.'});
+ const backend=prepareLiveInput({action:'start',industry:'software-engineering',level:'fresher',jobTitle:'Backend PostgreSQL Developer',jdText:'Thiết kế REST API, HTTP GET POST, giao dịch SQL transaction, phân quyền và validation.',candidateProfile:'Python FastAPI, PostgreSQL, REST API, SQL.'});
+ assert.equal(frontend.error,undefined);assert.equal(backend.error,undefined);
+ assert.notEqual(frontend.plan.next.id,backend.plan.next.id,'Frontend JS and Backend SQL profiles must get distinct opening questions');
+ assert.doesNotMatch(backend.plan.next.question,/Trong JavaScript/i,'Backend Python/SQL candidate must not start with JavaScript syntax trivia');
+ assert.match(frontend.plan.next.question,/JavaScript|closure|const|map|\{\.\.\.obj\}|===|\?\?/i);
+});

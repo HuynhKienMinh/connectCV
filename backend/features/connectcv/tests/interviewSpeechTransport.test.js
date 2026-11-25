@@ -27,6 +27,15 @@ test('transcription provider errors cannot expose private exception text in logs
  const r=await f.request({audioBase64:'UklGRg==',mimeType:'audio/wav'});assert.equal(r.body.success,false);assert.doesNotMatch(JSON.stringify(r.body)+logs.join(' '),/PRIVATE_TRANSCRIPTION_SENTINEL/);
 });
 test('successful transcription clears its deadline and returns text once',async t=>{
- const nativeSet=setTimeout,nativeClear=clearTimeout,pending=new Set();global.setTimeout=(fn,ms,...args)=>{const id=nativeSet(fn,ms,...args);if(ms===30000)pending.add(id);return id;};global.clearTimeout=id=>{pending.delete(id);return nativeClear(id);};t.after(()=>{global.setTimeout=nativeSet;global.clearTimeout=nativeClear;for(const id of pending)nativeClear(id);});
+ const nativeSet=setTimeout,nativeClear=clearTimeout,pending=new Set();global.setTimeout=(fn,ms,...args)=>{const id=nativeSet(fn,ms,...args);if(ms===15000||ms===30000)pending.add(id);return id;};global.clearTimeout=id=>{pending.delete(id);return nativeClear(id);};t.after(()=>{global.setTimeout=nativeSet;global.clearTimeout=nativeClear;for(const id of pending)nativeClear(id);});
  const f=await fixture(t,()=>({response:{text:()=> 'Em chưa biết câu này.'}}));const r=await f.request({audioBase64:'UklGRg==',mimeType:'audio/wav'});assert.equal(r.body.data.transcript,'Em chưa biết câu này.');assert.equal(f.calls(),1);assert.equal(pending.size,0);
+});
+test('tts utility route is not blocked by the 15-request action bucket during multi-turn voice sessions',async()=>{
+ const {createFeatureSecurity}=require('../src/middlewares/featureSecurity');
+ const guard=createFeatureSecurity({consumeBudget:async()=>{throw Error('TTS must not consume AI budget');}});
+ for(let i=0;i<25;i++){
+  let code=200,passed=false;const res={setHeader(){},status(n){code=n;return this;},json(){return this;}};
+  await guard({method:'POST',baseUrl:'/api/interview',path:'/tts',featureIdentityVerified:true,user:{id:'voice-tts-user'},socket:{remoteAddress:'127.0.0.1'},body:{text:'Câu hỏi số '+i}},res,()=>{passed=true;});
+  assert.equal(code,200);assert.equal(passed,true);
+ }
 });

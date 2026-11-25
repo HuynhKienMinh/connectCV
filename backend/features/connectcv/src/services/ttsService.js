@@ -1,8 +1,13 @@
 const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
 const https = require('https');
 
-// Cache đơn giản trong bộ nhớ để tái sử dụng audio nếu văn bản trùng nhau
+// Cache trong bộ nhớ để tái sử dụng audio nếu văn bản trùng nhau
 const audioCache = new Map();
+const MAX_CACHE_ENTRIES = 200;
+const EDGE_TTS_TIMEOUT_MS = 3500;
+const GOOGLE_TTS_TIMEOUT_MS = 3500;
+const EDGE_COOLDOWN_MS = 300000;
+let edgeCooldownUntil = 0;
 
 /**
  * Làm sạch văn bản trước khi đọc (bỏ ký tự markdown, emoji, dấu ngoặc kỹ thuật)
@@ -27,14 +32,16 @@ function getGoogleTTSChunk(text) {
     const url = 'https://translate.google.com/translate_tts?ie=UTF-8&q=' + encodeURIComponent(text) + '&tl=vi&client=tw-ob';
     const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } }, (res) => {
       if (res.statusCode !== 200) {
+        res.resume();
         return reject(new Error('Google TTS status: ' + res.statusCode));
       }
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('error', reject);
     });
     req.on('error', reject);
-    req.setTimeout(5000, () => {
+    req.setTimeout(GOOGLE_TTS_TIMEOUT_MS, () => {
       req.destroy();
       reject(new Error('Google TTS timeout'));
     });
@@ -63,52 +70,64 @@ async function generateGoogleTTSFallback(text) {
 }
 
 /**
- * Gọi Microsoft Edge TTS stream với khả năng cứu dữ liệu âm thanh khi socket đóng sớm
+ * Gọi Microsoft Edge TTS stream với timeout chặt để không bao giờ treo phản hồi
  */
-function fetchEdgeTTS(cleaned, voiceName) {
+function fetchEdgeTTS(cleaned, voiceName, timeoutMs = EDGE_TTS_TIMEOUT_MS) {
   return new Promise(async (resolve, reject) => {
-    let resolved = false;
+    let settled = false;
+    let streamRef = null;
+    const chunks = [];
+
+    const finish = (err, buffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (streamRef) {
+        try { streamRef.destroy(); } catch (e) {}
+      }
+      if (err) return reject(err);
+      resolve(buffer);
+    };
+
+    const timer = setTimeout(() => {
+      const partial = chunks.length > 0 ? Buffer.concat(chunks) : null;
+      if (partial && partial.length > 1000) {
+        return finish(null, partial);
+      }
+      finish(new Error('Edge TTS timeout'));
+    }, timeoutMs);
 
     try {
       const tts = new MsEdgeTTS();
       await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+      if (settled) return;
       const { audioStream } = tts.toStream(cleaned);
-      const chunks = [];
+      streamRef = audioStream;
 
       audioStream.on('data', (chunk) => {
-        chunks.push(chunk);
+        if (!settled) chunks.push(chunk);
       });
 
       audioStream.on('end', () => {
-        if (!resolved) {
-          resolved = true;
-          const buffer = Buffer.concat(chunks);
-          resolve(buffer);
-        }
+        finish(null, Buffer.concat(chunks));
       });
 
       audioStream.on('error', (err) => {
-        if (!resolved) {
-          resolved = true;
-          // Nếu đã nhận được dữ liệu âm thanh (>1000 bytes) dù socket ngắt trước turn.end
-          if (chunks.length > 0 && Buffer.concat(chunks).length > 1000) {
-            return resolve(Buffer.concat(chunks));
-          }
-          reject(err);
+        const partial = chunks.length > 0 ? Buffer.concat(chunks) : null;
+        if (partial && partial.length > 1000) {
+          return finish(null, partial);
         }
+        finish(err);
       });
     } catch (err) {
-      if (!resolved) {
-        resolved = true;
-        reject(err);
-      }
+      finish(err);
     }
   });
 }
 
 /**
  * Chuyển văn bản thành Audio Buffer MP3 chất lượng cao bằng Microsoft Edge Neural Voice
- * Có cơ chế cứu stream, tự động retry 1 lần và fallback Google Vietnamese TTS nếu cần
+ * Có timeout chống treo, circuit breaker khi Edge lỗi và fallback Google Vietnamese TTS nhanh
  * @param {string} text - Văn bản cần đọc
  * @param {string} voiceName - Tên giọng đọc ('vi-VN-NamMinhNeural' hoặc 'vi-VN-HoaiMyNeural')
  * @returns {Promise<Buffer>} Audio MP3 buffer
@@ -126,19 +145,20 @@ async function generateSpeechMP3(text, voiceName = 'vi-VN-NamMinhNeural') {
 
   let buffer = null;
 
-  // Lần thử 1: Microsoft Edge Neural Voice
-  try {
-    buffer = await fetchEdgeTTS(cleaned, voiceName);
-  } catch (err1) {
-    // Lần thử 2: Thử lại Microsoft Edge TTS 1 lần nữa nếu lần 1 lỗi
+  // Thử Microsoft Edge Neural Voice 1 lần có timeout chặt; nếu đang cooldown thì chuyển thẳng Google TTS
+  if (Date.now() >= edgeCooldownUntil) {
     try {
       buffer = await fetchEdgeTTS(cleaned, voiceName);
-    } catch (err2) {
-      console.warn('[TTS Edge 2 attempts failed, switching to Google TTS fallback]');
+      if (!buffer || buffer.length < 1000) {
+        edgeCooldownUntil = Date.now() + EDGE_COOLDOWN_MS;
+        buffer = null;
+      }
+    } catch (err) {
+      edgeCooldownUntil = Date.now() + EDGE_COOLDOWN_MS;
+      console.warn('[TTS] Edge TTS unavailable/timeout, switching to Google TTS fallback');
     }
   }
 
-  // Nếu cả 2 lần Edge TTS đều lỗi, dùng Google Vietnamese TTS fallback
   if (!buffer || buffer.length < 1000) {
     try {
       buffer = await generateGoogleTTSFallback(cleaned);
@@ -149,7 +169,7 @@ async function generateSpeechMP3(text, voiceName = 'vi-VN-NamMinhNeural') {
   }
 
   if (buffer && buffer.length > 0) {
-    if (audioCache.size > 50) {
+    if (audioCache.size >= MAX_CACHE_ENTRIES) {
       const firstKey = audioCache.keys().next().value;
       audioCache.delete(firstKey);
     }
@@ -162,5 +182,6 @@ async function generateSpeechMP3(text, voiceName = 'vi-VN-NamMinhNeural') {
 
 module.exports = {
   generateSpeechMP3,
-  cleanTextForSpeech
+  cleanTextForSpeech,
+  fetchEdgeTTS
 };

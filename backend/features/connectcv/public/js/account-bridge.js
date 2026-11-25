@@ -83,7 +83,39 @@
   save.onclick=async()=>{if(!ready)return;syncProfileFormToJSON();save.disabled=true;try{await saver.flush();}finally{save.disabled=false;}};
   try{
    const result=await window.connectCVRefreshAccount();
-   if(!edited&&Object.keys(result.profile).length){const profile={...result.profile,birth:result.profile.birth||result.profile.dateOfBirth||''};textarea.value=JSON.stringify(profile,null,2);syncJSONToProfileForm();}
+   if(!edited&&Object.keys(result.profile).length){
+    const profile={...result.profile,birth:result.profile.birth||result.profile.dateOfBirth||''};
+    textarea.value=JSON.stringify(profile,null,2);syncJSONToProfileForm();
+    // Pre-fill interview context from the logged-in user's saved CV profile (non-PII only) when empty.
+    try{
+     const titleEl=document.getElementById('int-title'),expEl=document.getElementById('int-exp'),indEl=document.getElementById('int-industry');
+     const roleTitle=String(profile.title||profile.targetRole||profile.position||(Array.isArray(profile.experience)&&profile.experience[0]?.role)||'').trim().slice(0,150);
+     if(titleEl&&!titleEl.value.trim()&&roleTitle)titleEl.value=roleTitle;
+     const skills=Array.isArray(profile.skills)?profile.skills.filter(s=>typeof s==='string'&&s.trim()).slice(0,15).join(', '):'';
+     const expParts=[];
+     if(typeof profile.summary==='string'&&profile.summary.trim())expParts.push(profile.summary.trim());
+     if(skills)expParts.push('Kỹ năng: '+skills);
+     if(Array.isArray(profile.experience)){
+      for(const item of profile.experience.slice(0,3)){
+       if(!item||typeof item!=='object')continue;
+       const line=[item.role,item.company,Array.isArray(item.bullets)?item.bullets.slice(0,2).join('; '):item.description].filter(Boolean).join(' - ');
+       if(line)expParts.push(line);
+      }
+     }
+     const cleanExp=expParts.join('\n').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,'').replace(/\+?\d[\d\s.-]{8,}\d/g,'').trim().slice(0,1200);
+     if(expEl&&!expEl.value.trim()&&cleanExp)expEl.value=cleanExp;
+     if(indEl&&!indEl.value){
+      const ctx=(roleTitle+' '+skills+' '+cleanExp).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/gi,'d').toLowerCase();
+      if(/\b(cybersecurity|cyber security|an toan thong tin|an ninh mang|infosec|soc|siem|pentest|pentester|penetration|owasp|appsec|devsecops|red team|blue team|burp|wazuh|splunk|incident response|threat hunt)\b/.test(ctx))indEl.value='cybersecurity';
+      else if(/\b(software|developer|backend|frontend|fullstack|devops|sre|lap trinh|qa engineer|mobile|data engineer)\b/.test(ctx))indEl.value='software-engineering';
+      else if(/\b(marketing|seo|content marketing|digital marketing)\b/.test(ctx))indEl.value='marketing';
+      else if(/\b(sales|kinh doanh|ban hang|account executive|business development)\b/.test(ctx))indEl.value='sales';
+      else if(/\b(finance|accounting|ke toan|tai chinh|accountant)\b/.test(ctx))indEl.value='finance-accounting';
+      else if(/\b(human resources|nhan su|recruiter|recruitment|\bhr\b)\b/.test(ctx))indEl.value='human-resources';
+      else if(/\b(design|designer|ui\/ux|ux|thiet ke|do hoa)\b/.test(ctx))indEl.value='creative-design';
+     }
+    }catch{}
+   }
    if(!result.profileVersion)throw Error('Missing profile version');
    version=result.profileVersion;saver.seed(result.profile);ready=true;
    if(edited)changed();else status.textContent=Object.keys(result.profile).length?'Đã tải hồ sơ tài khoản.':'Hồ sơ sẽ tự động lưu khi nhập.';

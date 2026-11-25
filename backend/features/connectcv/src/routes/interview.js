@@ -151,7 +151,7 @@ router.post('/transcribe', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Định dạng âm thanh không được hỗ trợ.' });
     }
 
-    const candidateModels = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+    const candidateModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
     let transcript = '';
     let lastError  = null;
 
@@ -161,12 +161,15 @@ KHÔNG xuất SRT, timestamp, số thứ tự. Nếu im lặng hoàn toàn, tr�
 
     for (const modelName of candidateModels) {
       try {
-        const model  = genAI.getGenerativeModel({ model: modelName });
+        const model  = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: { maxOutputTokens: 512, thinkingConfig: { thinkingBudget: 0 } }
+        });
         let deadline, result;
         try {
           result = await Promise.race([
             model.generateContent([{ inlineData: { mimeType: cleanMimeType, data: audioBase64 } }, { text: transcribePrompt }]),
-            new Promise((_, reject) => { deadline = setTimeout(() => reject(Object.assign(new Error('Transcription deadline'), {code:'AI_TIMEOUT'})), 30000); })
+            new Promise((_, reject) => { deadline = setTimeout(() => reject(Object.assign(new Error('Transcription deadline'), {code:'AI_TIMEOUT'})), 15000); })
           ]);
         } finally { clearTimeout(deadline); }
         transcript = result.response.text().trim()
@@ -204,11 +207,17 @@ router.post('/live-chat', async (req,res)=>{
  try{
   let data;
   if(value.action==='start'){
-   const reply=plan.next?'Chúng ta bắt đầu luyện phỏng vấn. '+plan.next.question:'Ngành và cấp độ này chưa có câu hỏi trong bộ biên soạn hiện tại. Hãy chọn mục khác hoặc quay lại sau.';
+   const roleLabel=String(value.jobTitle||'').trim();
+   const levelNames={fresher:'Fresher',junior:'Junior',middle:'Middle',senior:'Senior',lead:'Lead'};
+   const lvl=levelNames[value.level]||'';
+   const intro=roleLabel
+    ? `Chào bạn, rất vui được trò chuyện cùng bạn hôm nay cho vị trí ${roleLabel}${lvl?' cấp độ '+lvl:''}. Mình đi thẳng vào câu hỏi đầu tiên sát chuyên môn nhé: `
+    : 'Chào bạn, rất vui được đồng hành cùng bạn trong buổi phỏng vấn thử hôm nay. Mình bắt đầu với câu hỏi đầu tiên nhé: ';
+   const reply=plan.next?intro+plan.next.question:'Ngành và cấp độ này chưa có câu hỏi trong bộ biên soạn hiện tại. Hãy chọn mục khác hoặc quay lại sau.';
    data={interviewerReply:reply,reply,quickFeedback:'',quickEvaluation:'',interviewPhase:plan.next?'opening':'completed',decision:plan.next?'next_question':'complete'};
   }else{
-   const input={question:plan.question,candidateAnswer:value.action==='skip'?'Bỏ qua câu này.':value.message,jobTitle:value.jobTitle,level:value.level,jdText:value.jdText,answerType:plan.current?.answerType,expectedAnswer:plan.current?.answerSample||'',rubric:plan.current?.keyPoints||[],nextQuestion:plan.next};
-   const model=plan.local?null:await callGeminiJSON(policy.buildLiveAssessmentPrompt(input));
+   const input={question:plan.question,candidateAnswer:value.action==='skip'?'Bỏ qua câu này.':value.message,industry:value.industry,jobTitle:value.jobTitle,level:value.level,jdText:value.jdText,answerType:plan.current?.answerType,expectedAnswer:plan.current?.answerSample||'',rubric:plan.current?.keyPoints||[],nextQuestion:plan.next,allowFollowUp:plan.allowFollowUp,history:value.history};
+   const model=plan.local?null:await callGeminiJSON(policy.buildLiveAssessmentPrompt(input),'gemini-2.5-flash-lite',{timeoutMs:12000,maxOutputTokens:650});
    data=policy.groundLiveAssessment(model,input);
   }
   return res.set('Cache-Control','no-store').json({success:true,data:session.decorateTurn(data,value,plan)});
