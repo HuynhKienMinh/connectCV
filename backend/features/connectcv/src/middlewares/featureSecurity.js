@@ -40,6 +40,12 @@ async function featureSecurity(req,res,next){
   if(result.error)return res.status(400).json(chatError(result.error));
   req.body=result.value;
  }
+ if(fullPath==='/api/chatbot/agent'||fullPath==='/api/cv/agent'){
+  const {validateAgentInput}=require('../services/cvAgentService');
+  const result=validateAgentInput(req.body);
+  if(result.error)return res.status(400).json({success:false,code:'AGENT_INPUT_INVALID',message:result.error.details[0]?.message||'Dữ liệu AI Agent không hợp lệ.'});
+  req.body=result.value;
+ }
  const body=req.body;
  if(!body||typeof body!=='object'||Array.isArray(body))return res.status(400).json({success:false,message:'Nội dung yêu cầu không hợp lệ.'});
  for(const key of ['history','messages','conversationHistory'])if(body[key]!==undefined){
@@ -57,7 +63,7 @@ async function featureSecurity(req,res,next){
  // Account bucket cannot be reset by spoofing X-Forwarded-For. Socket bucket is
  // deliberately conservative behind a proxy; use a shared store for replicas.
  const utility=['/api/cv/templates/recommend','/api/cv/auto-match-jobs','/api/cv/render'].includes(fullPath);
- const ai=['/api/cv/generate','/api/cv/translate','/api/cv/ats-score','/api/chatbot/message','/api/interview/start','/api/interview/transcribe','/api/interview/live-chat','/api/interview/live-summary','/api/interview/evaluate','/api/interview/proposal'].includes(fullPath);
+ const ai=['/api/cv/generate','/api/cv/translate','/api/cv/ats-score','/api/cv/agent','/api/chatbot/message','/api/chatbot/agent','/api/interview/start','/api/interview/transcribe','/api/interview/live-chat','/api/interview/live-summary','/api/interview/evaluate','/api/interview/proposal'].includes(fullPath);
  const group=utility?'utility':'action';
  const now=clock(),window=300000,limit=utility?120:15;
  if(buckets.size>10000)for(const [k,v]of buckets)if(v.until<=now)buckets.delete(k);
@@ -68,8 +74,9 @@ async function featureSecurity(req,res,next){
  }}
  if(buckets.size>=12000)return res.status(503).json({success:false,message:'Hệ thống đang bận.'});
  for(const key of keys){let v=buckets.get(key);if(!v||v.until<=now)v={count:0,until:now+window};v.count++;buckets.set(key,v);}
- const localChat=fullPath==='/api/chatbot/message'&&require('../services/chatbotService').localTopic(req.body.message)!==null;
- try{if(ai&&!localChat)await consumeBudget(req.user.id);}
+ const localAgent=(fullPath==='/api/chatbot/agent'||fullPath==='/api/cv/agent')&&require('../services/cvAgentService').tryDeterministicAgent(req.body?.message||'',req.body?.currentProfile||{})!==null;
+ const localChat=fullPath==='/api/chatbot/message'&&require('../services/chatbotService').localTopic(req.body?.message||'')!==null;
+ try{if(ai&&!localChat&&!localAgent)await consumeBudget(req.user.id);}
  catch(error){return res.status(error.status||503).json({success:false,code:'FEATURE_BUDGET',message:error.status===429?'Đã đạt giới hạn 100 yêu cầu/ngày. Vui lòng quay lại ngày mai.':'Chưa cấu hình kho quota bền vững hoặc dịch vụ đang bận.'});}
  next();
 }
